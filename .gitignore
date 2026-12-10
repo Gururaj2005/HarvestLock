@@ -1,0 +1,17 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.local
+*.log
+npm-debug.log*
+*.db
+*.db-shm
+*.db-wal
+server/data
+.auth-secret
+.DS_Store
+Thumbs.db
+*.tmp
+.vscode
