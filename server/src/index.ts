@@ -5,10 +5,12 @@ import { openDatabase, type AppDatabase } from './db/database.ts';
 import { SqliteAuthStore } from './db/sqliteAuthStore.ts';
 import { SupabaseAuthStore } from './db/supabaseAuthStore.ts';
 import { GmailSmtpEmailService } from './services/emailService.ts';
+import { TwilioVerifySmsService } from './services/smsService.ts';
 
 async function bootstrap() {
   const config = getServerConfig();
   const emailService = new GmailSmtpEmailService(config);
+  const smsService = new TwilioVerifySmsService(config);
 
   let store: AuthStore;
   let sqliteDb: AppDatabase | null = null;
@@ -21,7 +23,7 @@ async function bootstrap() {
     const schemaCheck = await supabaseStore.verifySchemaReady();
     if (!schemaCheck.ok) {
       console.error(
-        `[HarvestLock API] Supabase schema check failed (${schemaCheck.reason ?? 'unknown'}). Run supabase/migrations/001_initial_auth.sql in your Supabase SQL Editor.`,
+        `[HarvestLock API] Supabase schema check failed (${schemaCheck.reason ?? 'unknown'}). Run supabase/migrations/001_initial_auth.sql and 002_phone_auth.sql in your Supabase SQL Editor.`,
       );
       process.exit(1);
     }
@@ -29,18 +31,18 @@ async function bootstrap() {
   } else {
     if (config.supabaseUrl && !config.supabaseSecretKey) {
       console.warn(
-        '[HarvestLock API] supabaseUrl is set, but SUPABASE_SECRET_KEY (sb_secret_... / service_role) is missing in .env; falling back to local SQLite until SUPABASE_SECRET_KEY is configured.',
+        '[HarvestLock API] supabaseUrl is set, but SUPABASE_SECRET_KEY / service_role is missing in .env; falling back to local SQLite.',
       );
     }
     sqliteDb = openDatabase(config.databasePath);
     store = new SqliteAuthStore(sqliteDb);
   }
 
-  const app = createApp({ config, store, emailService });
+  const app = createApp({ config, store, emailService, smsService });
 
   const server = app.listen(config.port, '127.0.0.1', () => {
     console.info(
-      `[HarvestLock API] Listening on http://127.0.0.1:${config.port} (database: ${store.backendName}, SMTP configured: ${emailService.isConfigured()})`,
+      `[HarvestLock API] Listening on http://127.0.0.1:${config.port} (database: ${store.backendName}, SMTP: ${emailService.isConfigured()}, SMS: ${smsService.isConfigured()})`,
     );
   });
 

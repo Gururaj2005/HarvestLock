@@ -18,6 +18,7 @@
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
     "helmet": "^8.1.0",
+    "libphonenumber-js": "^1.13.18",
     "lucide-react": "^0.511.0",
     "nodemailer": "^7.0.3",
     "react": "^19.1.0",

@@ -1,10 +1,12 @@
 import cookieParser from 'cookie-parser';
 import express, { type Request, type Response } from 'express';
 import helmet from 'helmet';
+import type { CountryCode } from 'libphonenumber-js';
 import type { ServerConfig } from './config.ts';
 import type { AuthStore } from './db/authStore.ts';
 import { AuthService, type AuthServiceResponse } from './services/authLogic.ts';
 import type { EmailService } from './services/emailService.ts';
+import type { SmsVerificationService } from './services/smsService.ts';
 
 export const SESSION_COOKIE_NAME = 'hl_session';
 export const CSRF_COOKIE_NAME = 'hl_csrf';
@@ -15,6 +17,13 @@ function getClientIp(req: Request): string {
     return forwarded.split(',')[0].trim();
   }
   return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function parseOptionalCountryCode(value: unknown): CountryCode | undefined {
+  if (typeof value === 'string' && /^[A-Z]{2}$/.test(value.trim().toUpperCase())) {
+    return value.trim().toUpperCase() as CountryCode;
+  }
+  return undefined;
 }
 
 function sendAuthResponse(
@@ -63,10 +72,17 @@ export function createApp(options: {
   config: ServerConfig;
   store: AuthStore;
   emailService: EmailService;
+  smsService?: SmsVerificationService;
   now?: () => number;
 }) {
-  const { config, store, emailService, now } = options;
-  const authService = new AuthService({ store, config, emailService, now });
+  const { config, store, emailService, smsService, now } = options;
+  const authService = new AuthService({
+    store,
+    config,
+    emailService,
+    smsService,
+    now,
+  });
 
   const app = express();
   app.set('trust proxy', 1);
@@ -101,9 +117,14 @@ export function createApp(options: {
       database: store.backendName,
       supabaseUrlConfigured: Boolean(config.supabaseUrl),
       smtpConfigured: emailService.isConfigured(),
+      smsConfigured: Boolean(smsService?.isConfigured()),
+      smsProvider: smsService?.providerName ?? 'none',
     });
   });
 
+  // ---------------------------------------------------------------------------
+  // Email Authentication Routes (Preserved)
+  // ---------------------------------------------------------------------------
   app.post('/api/auth/signup/request-otp', async (req, res, next) => {
     try {
       const result = await authService.requestSignupOtp({
@@ -163,32 +184,6 @@ export function createApp(options: {
     }
   });
 
-  app.get('/api/auth/me', async (req, res, next) => {
-    try {
-      const sessionToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const result = await authService.getAuthenticatedSession(sessionToken);
-      sendAuthResponse(res, config, result);
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  app.post('/api/auth/logout', async (req, res, next) => {
-    try {
-      const sessionToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const csrfCookie = req.cookies?.[CSRF_COOKIE_NAME] as string | undefined;
-      const csrfHeader = req.get('x-csrf-token');
-      const result = await authService.logout({
-        rawSessionToken: sessionToken,
-        csrfHeader,
-        csrfCookie,
-      });
-      sendAuthResponse(res, config, result);
-    } catch (error) {
-      next(error);
-    }
-  });
-
   app.post('/api/auth/password/forgot', async (req, res, next) => {
     try {
       const result = await authService.requestPasswordResetOtp({
@@ -221,6 +216,141 @@ export function createApp(options: {
         actionToken: String(req.body?.actionToken ?? ''),
         password: String(req.body?.password ?? ''),
         confirmPassword: String(req.body?.confirmPassword ?? ''),
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phone Number Authentication Routes (SMS OTP)
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/phone/signup/request-otp', async (req, res, next) => {
+    try {
+      const result = await authService.requestPhoneSignupOtp({
+        phone: String(req.body?.phone ?? ''),
+        countryCode: parseOptionalCountryCode(req.body?.countryCode),
+        ip: getClientIp(req),
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/signup/verify-otp', async (req, res, next) => {
+    try {
+      const result = await authService.verifyPhoneOtp({
+        verificationId: String(req.body?.verificationId ?? ''),
+        phone: String(req.body?.phone ?? ''),
+        countryCode: parseOptionalCountryCode(req.body?.countryCode),
+        otp: String(req.body?.otp ?? ''),
+        purpose: 'signup',
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/signup/complete', async (req, res, next) => {
+    try {
+      const result = await authService.completePhoneSignup({
+        actionToken: String(req.body?.actionToken ?? ''),
+        password: String(req.body?.password ?? ''),
+        confirmPassword: String(req.body?.confirmPassword ?? ''),
+        fullName:
+          typeof req.body?.fullName === 'string' ? req.body.fullName : undefined,
+        organizationName:
+          typeof req.body?.organizationName === 'string'
+            ? req.body.organizationName
+            : undefined,
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/login', async (req, res, next) => {
+    try {
+      const result = await authService.loginWithPhone({
+        phone: String(req.body?.phone ?? ''),
+        countryCode: parseOptionalCountryCode(req.body?.countryCode),
+        password: String(req.body?.password ?? ''),
+        rememberMe: Boolean(req.body?.rememberMe),
+        ip: getClientIp(req),
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/password/forgot', async (req, res, next) => {
+    try {
+      const result = await authService.requestPhonePasswordResetOtp({
+        phone: String(req.body?.phone ?? ''),
+        countryCode: parseOptionalCountryCode(req.body?.countryCode),
+        ip: getClientIp(req),
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/password/verify-otp', async (req, res, next) => {
+    try {
+      const result = await authService.verifyPhoneOtp({
+        verificationId: String(req.body?.verificationId ?? ''),
+        phone: String(req.body?.phone ?? ''),
+        countryCode: parseOptionalCountryCode(req.body?.countryCode),
+        otp: String(req.body?.otp ?? ''),
+        purpose: 'password_reset',
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/phone/password/reset', async (req, res, next) => {
+    try {
+      const result = await authService.completePhonePasswordReset({
+        actionToken: String(req.body?.actionToken ?? ''),
+        password: String(req.body?.password ?? ''),
+        confirmPassword: String(req.body?.confirmPassword ?? ''),
+      });
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Shared Session & Protected Routes
+  // ---------------------------------------------------------------------------
+  app.get('/api/auth/me', async (req, res, next) => {
+    try {
+      const sessionToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+      const result = await authService.getAuthenticatedSession(sessionToken);
+      sendAuthResponse(res, config, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/auth/logout', async (req, res, next) => {
+    try {
+      const sessionToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+      const csrfCookie = req.cookies?.[CSRF_COOKIE_NAME] as string | undefined;
+      const csrfHeader = req.get('x-csrf-token');
+      const result = await authService.logout({
+        rawSessionToken: sessionToken,
+        csrfHeader,
+        csrfCookie,
       });
       sendAuthResponse(res, config, result);
     } catch (error) {

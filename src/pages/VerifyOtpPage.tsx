@@ -6,6 +6,7 @@ import {
   Loader2,
   MailCheck,
   RefreshCw,
+  Smartphone,
 } from 'lucide-react';
 import { AuthLayout } from '../components/AuthLayout';
 import { OtpInput } from '../components/OtpInput';
@@ -19,8 +20,12 @@ import {
 } from '../services/authFlowStorage';
 import {
   requestPasswordResetOtp,
+  requestPhonePasswordResetOtp,
+  requestPhoneSignupOtp,
   requestSignupOtp,
   verifyPasswordResetOtp,
+  verifyPhonePasswordResetOtp,
+  verifyPhoneSignupOtp,
   verifySignupOtp,
 } from '../services/authService';
 
@@ -68,8 +73,13 @@ export function VerifyOtpPage() {
   }
 
   const isSignup = flowState.purpose === 'signup';
+  const isPhone = flowState.channel === 'phone';
   const backRoute = isSignup ? '/signup' : '/forgot-password';
-  const backLabel = isSignup ? 'Back to Signup' : 'Back to Forgot Password';
+  const backLabel = isPhone
+    ? 'Change phone number'
+    : isSignup
+      ? 'Back to Signup'
+      : 'Back to Forgot Password';
 
   async function handleVerify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -85,15 +95,66 @@ export function VerifyOtpPage() {
 
     setIsVerifying(true);
     try {
+      if (isPhone) {
+        const result = isSignup
+          ? await verifyPhoneSignupOtp({
+              verificationId: flowState.verificationId,
+              phone: flowState.identifier,
+              countryCode: flowState.countryCode,
+              otp,
+            })
+          : await verifyPhonePasswordResetOtp({
+              verificationId: flowState.verificationId,
+              phone: flowState.identifier,
+              countryCode: flowState.countryCode,
+              otp,
+            });
+
+        if (!result.ok || !result.data) {
+          setSubmitError(result.message);
+          if (result.code === 'OTP_EXPIRED') {
+            showToast('warning', 'Verification code expired. Request a new code.');
+          } else if (result.code === 'OTP_MAX_ATTEMPTS' || result.code === 'RATE_LIMITED') {
+            showToast('error', 'Too many attempts. Please try again later.');
+          } else {
+            showToast('error', result.message || 'Incorrect verification code.');
+          }
+          return;
+        }
+
+        clearOtpFlowState();
+        const actionFlow = {
+          purpose: isSignup
+            ? ('signup_password_setup' as const)
+            : ('password_reset' as const),
+          channel: 'phone' as const,
+          identifier: result.data.phone,
+          actionToken: result.data.actionToken,
+        };
+        setInMemoryActionFlow(actionFlow);
+
+        if (isSignup) {
+          showToast(
+            'success',
+            'Phone number verified successfully! You can now create your password.',
+          );
+          navigate('/create-password', { replace: true, state: actionFlow });
+        } else {
+          showToast('success', 'Phone number verified successfully.');
+          navigate('/reset-password', { replace: true, state: actionFlow });
+        }
+        return;
+      }
+
       const result = isSignup
         ? await verifySignupOtp({
             verificationId: flowState.verificationId,
-            email: flowState.email,
+            email: flowState.identifier,
             otp,
           })
         : await verifyPasswordResetOtp({
             verificationId: flowState.verificationId,
-            email: flowState.email,
+            email: flowState.identifier,
             otp,
           });
 
@@ -114,7 +175,8 @@ export function VerifyOtpPage() {
         purpose: isSignup
           ? ('signup_password_setup' as const)
           : ('password_reset' as const),
-        email: result.data.email,
+        channel: 'email' as const,
+        identifier: result.data.email,
         actionToken: result.data.actionToken,
       };
       setInMemoryActionFlow(actionFlow);
@@ -143,9 +205,44 @@ export function VerifyOtpPage() {
     setOtpError(null);
     setIsResending(true);
     try {
+      if (isPhone) {
+        const result = isSignup
+          ? await requestPhoneSignupOtp(flowState.identifier, flowState.countryCode ?? 'IN')
+          : await requestPhonePasswordResetOtp(
+              flowState.identifier,
+              flowState.countryCode ?? 'IN',
+            );
+
+        if (!result.ok || !result.data) {
+          setSubmitError(result.message);
+          if (result.code === 'RESEND_COOLDOWN' && result.data?.resendCooldownSeconds) {
+            setSecondsLeft(result.data.resendCooldownSeconds);
+            showToast('warning', result.message);
+          } else {
+            showToast('error', result.message);
+          }
+          return;
+        }
+
+        const nextFlow: OtpFlowState = {
+          purpose: flowState.purpose,
+          channel: 'phone',
+          identifier: result.data.phone,
+          countryCode: flowState.countryCode,
+          verificationId: result.data.verificationId,
+          cooldownUntilMs: Date.now() + result.data.resendCooldownSeconds * 1000,
+        };
+        setFlowState(nextFlow);
+        saveOtpFlowState(nextFlow);
+        setOtp('');
+        setSecondsLeft(result.data.resendCooldownSeconds);
+        showToast('success', 'A new verification code has been sent to your phone.');
+        return;
+      }
+
       const result = isSignup
-        ? await requestSignupOtp(flowState.email)
-        : await requestPasswordResetOtp(flowState.email);
+        ? await requestSignupOtp(flowState.identifier)
+        : await requestPasswordResetOtp(flowState.identifier);
 
       if (!result.ok || !result.data) {
         setSubmitError(result.message);
@@ -160,7 +257,8 @@ export function VerifyOtpPage() {
 
       const nextFlow: OtpFlowState = {
         purpose: flowState.purpose,
-        email: result.data.email,
+        channel: 'email',
+        identifier: result.data.email,
         verificationId: result.data.verificationId,
         cooldownUntilMs: Date.now() + result.data.resendCooldownSeconds * 1000,
       };
@@ -180,6 +278,7 @@ export function VerifyOtpPage() {
         <div>
           <Link
             to={backRoute}
+            state={{ authMethod: flowState.channel }}
             className="inline-flex items-center gap-1.5 text-sm font-medium text-emeraldBrand-700 transition-colors hover:text-forest-900 hover:underline underline-offset-4"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -189,15 +288,21 @@ export function VerifyOtpPage() {
 
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emeraldBrand-50 px-3 py-1 text-xs font-semibold text-emeraldBrand-700 border border-emeraldBrand-200/70">
-            <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Email Verification
+            {isPhone ? (
+              <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {isPhone ? 'SMS Verification' : 'Email Verification'}
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-forest-950">
-            Verify Your Email
+            {isPhone ? 'Verify Your Phone Number' : 'Verify Your Email'}
           </h2>
           <p className="text-sm text-sage-600 leading-relaxed">
-            Enter the six-digit verification code sent to{' '}
-            <span className="font-semibold text-forest-900">{flowState.email}</span>.
+            {isPhone
+              ? 'Enter the verification code sent to your phone '
+              : 'Enter the six-digit verification code sent to '}
+            <span className="font-semibold text-forest-900">{flowState.identifier}</span>.
           </p>
         </div>
 

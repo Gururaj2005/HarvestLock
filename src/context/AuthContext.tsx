@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import {
   fetchCurrentSession,
   loginWithEmail,
+  loginWithPhone,
   logoutSession,
 } from '../services/authService';
 import type {
@@ -9,6 +10,7 @@ import type {
   AuthUser,
   LoginCredentials,
   LoginSuccessData,
+  PhoneLoginCredentials,
 } from '../types/auth';
 
 interface AuthContextValue {
@@ -17,6 +19,9 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isBootstrapping: boolean;
   login: (credentials: LoginCredentials) => Promise<ApiResult<LoginSuccessData>>;
+  loginWithPhoneNumber: (
+    credentials: PhoneLoginCredentials,
+  ) => Promise<ApiResult<LoginSuccessData>>;
   logout: () => Promise<void>;
 }
 
@@ -58,6 +63,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result;
   }
 
+  async function loginWithPhoneNumber(
+    credentials: PhoneLoginCredentials,
+  ): Promise<ApiResult<LoginSuccessData>> {
+    const result = await loginWithPhone(credentials);
+    if (result.ok && result.data) {
+      setUser(result.data.user);
+      setCsrfToken(result.data.csrfToken);
+    }
+    return result;
+  }
+
   async function logout(): Promise<void> {
     await logoutSession(csrfToken);
     setUser(null);
@@ -72,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAuthenticated: user !== null,
         isBootstrapping,
         login,
+        loginWithPhoneNumber,
         logout,
       }}
     >

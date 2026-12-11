@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import type { CountryCode } from 'libphonenumber-js';
 import {
   AlertCircle,
   ArrowRight,
@@ -12,50 +13,76 @@ import {
   Sprout,
 } from 'lucide-react';
 import { AuthLayout } from '../components/AuthLayout';
+import { AuthMethodToggle } from '../components/AuthMethodToggle';
 import { AuthNavToggle } from '../components/AuthNavToggle';
 import { FormField } from '../components/FormField';
+import { PhoneField } from '../components/PhoneField';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import {
   getRememberedEmail,
+  getRememberedPhone,
   isGoogleAuthConfigured,
   persistRememberedEmail,
+  persistRememberedPhone,
   validateEmail,
 } from '../services/authService';
-import { ROLE_DEFAULT_ROUTES } from '../types/auth';
+import {
+  splitE164ToCountryAndNational,
+  validateAndNormalizePhone,
+} from '../services/phoneValidation';
+import { ROLE_DEFAULT_ROUTES, type AuthChannel } from '../types/auth';
 
 interface LoginLocationState {
   from?: string;
+  authMethod?: AuthChannel;
   prefilledEmail?: string;
+  prefilledPhone?: string;
 }
 
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, isAuthenticated, user } = useAuth();
+  const { login, loginWithPhoneNumber, isAuthenticated, user } = useAuth();
   const { showToast } = useToast();
 
   const locationState = (location.state as LoginLocationState | null) ?? null;
   const prefilledEmail = locationState?.prefilledEmail?.trim() ?? '';
-  const initialEmail = prefilledEmail || getRememberedEmail();
+  const prefilledPhone = locationState?.prefilledPhone?.trim() ?? '';
+  const initialMethod: AuthChannel =
+    locationState?.authMethod ??
+    (prefilledPhone ? 'phone' : 'email');
 
+  const initialEmail = prefilledEmail || getRememberedEmail();
+  const initialPhoneSource = prefilledPhone || getRememberedPhone();
+  const initialSplitPhone = splitE164ToCountryAndNational(initialPhoneSource, 'IN');
+
+  const [authMethod, setAuthMethod] = useState<AuthChannel>(initialMethod);
   const [email, setEmail] = useState(initialEmail);
+  const [countryCode, setCountryCode] = useState<CountryCode>(
+    initialSplitPhone.countryCode,
+  );
+  const [phoneNumber, setPhoneNumber] = useState(initialSplitPhone.nationalNumber);
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(
-    prefilledEmail ? false : Boolean(getRememberedEmail()),
+    prefilledEmail || prefilledPhone
+      ? false
+      : Boolean(
+          initialMethod === 'phone' ? getRememberedPhone() : getRememberedEmail(),
+        ),
   );
   const [showPassword, setShowPassword] = useState(false);
 
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [touchedEmail, setTouchedEmail] = useState(false);
+  const [touchedIdentifier, setTouchedIdentifier] = useState(false);
   const [touchedPassword, setTouchedPassword] = useState(false);
 
   const googleAuthEnabled = isGoogleAuthConfigured();
 
-  // Redirect already-authenticated users away from login to their dashboard.
   useEffect(() => {
     if (isAuthenticated && user) {
       const dest = ROLE_DEFAULT_ROUTES[user.role] ?? '/dashboard';
@@ -63,25 +90,55 @@ export function LoginPage() {
     }
   }, [isAuthenticated, user, navigate]);
 
-  // Apply newly navigated prefilled email (from signup or password reset) and ensure password stays empty.
   useEffect(() => {
     if (prefilledEmail) {
+      setAuthMethod('email');
       setEmail(prefilledEmail);
       setPassword('');
       setEmailError(null);
+      setPhoneError(null);
+      setPasswordError(null);
+      setSubmitError(null);
+    } else if (prefilledPhone) {
+      const split = splitE164ToCountryAndNational(prefilledPhone, 'IN');
+      setAuthMethod('phone');
+      setCountryCode(split.countryCode);
+      setPhoneNumber(split.nationalNumber);
+      setPassword('');
+      setEmailError(null);
+      setPhoneError(null);
       setPasswordError(null);
       setSubmitError(null);
     }
-  }, [prefilledEmail]);
+  }, [prefilledEmail, prefilledPhone]);
+
+  function handleMethodSwitch(nextMethod: AuthChannel) {
+    setAuthMethod(nextMethod);
+    setEmailError(null);
+    setPhoneError(null);
+    setPasswordError(null);
+    setSubmitError(null);
+    setTouchedIdentifier(false);
+  }
 
   function validateFormFields(): boolean {
-    const nextEmailError = validateEmail(email);
     const nextPasswordError = password ? null : 'Password is required.';
-    setEmailError(nextEmailError);
     setPasswordError(nextPasswordError);
-    setTouchedEmail(true);
+    setTouchedIdentifier(true);
     setTouchedPassword(true);
-    return !nextEmailError && !nextPasswordError;
+
+    if (authMethod === 'email') {
+      const nextEmailError = validateEmail(email);
+      setEmailError(nextEmailError);
+      setPhoneError(null);
+      return !nextEmailError && !nextPasswordError;
+    }
+
+    const phoneValidation = validateAndNormalizePhone(phoneNumber, countryCode);
+    const nextPhoneError = phoneValidation.ok ? null : phoneValidation.message;
+    setPhoneError(nextPhoneError);
+    setEmailError(null);
+    return !nextPhoneError && !nextPasswordError;
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -97,53 +154,83 @@ export function LoginPage() {
 
     setIsSubmitting(true);
     try {
-      persistRememberedEmail(email, rememberMe);
-      const result = await login({
-        email,
+      if (authMethod === 'email') {
+        persistRememberedEmail(email, rememberMe);
+        const result = await login({
+          email,
+          password,
+          rememberMe,
+        });
+
+        if (!result.ok || !result.data) {
+          setSubmitError(result.message);
+          showToast(
+            result.code === 'RATE_LIMITED' ? 'warning' : 'error',
+            result.message,
+          );
+          return;
+        }
+
+        showToast(
+          'success',
+          result.message || 'Login successful! Welcome to HarvestLock.',
+        );
+        const requestedPath = locationState?.from;
+        const roleDestination =
+          ROLE_DEFAULT_ROUTES[result.data.user.role] ?? '/dashboard';
+        navigate(
+          requestedPath && requestedPath !== '/login'
+            ? requestedPath
+            : roleDestination,
+          { replace: true },
+        );
+        return;
+      }
+
+      const parsedPhone = validateAndNormalizePhone(phoneNumber, countryCode);
+      if (!parsedPhone.ok) {
+        setPhoneError(parsedPhone.message);
+        return;
+      }
+
+      persistRememberedPhone(parsedPhone.e164, rememberMe);
+      const result = await loginWithPhoneNumber({
+        phone: parsedPhone.e164,
+        countryCode,
         password,
         rememberMe,
       });
 
       if (!result.ok || !result.data) {
         setSubmitError(result.message);
-        if (result.code === 'RATE_LIMITED') {
-          showToast('warning', result.message);
-        } else {
-          showToast('error', result.message);
-        }
+        showToast(
+          result.code === 'RATE_LIMITED' ? 'warning' : 'error',
+          result.message,
+        );
         return;
       }
 
-      showToast('success', result.message || 'Login successful! Welcome to HarvestLock.');
+      showToast(
+        'success',
+        result.message || 'Login successful! Welcome to HarvestLock.',
+      );
       const requestedPath = locationState?.from;
-      const roleDestination = ROLE_DEFAULT_ROUTES[result.data.user.role] ?? '/dashboard';
-      navigate(requestedPath && requestedPath !== '/login' ? requestedPath : roleDestination, {
-        replace: true,
-      });
+      const roleDestination =
+        ROLE_DEFAULT_ROUTES[result.data.user.role] ?? '/dashboard';
+      navigate(
+        requestedPath && requestedPath !== '/login'
+          ? requestedPath
+          : roleDestination,
+        { replace: true },
+      );
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  function handleEmailChange(value: string) {
-    setEmail(value);
-    if (submitError) setSubmitError(null);
-    if (touchedEmail) {
-      setEmailError(validateEmail(value));
-    }
-  }
-
-  function handlePasswordChange(value: string) {
-    setPassword(value);
-    if (submitError) setSubmitError(null);
-    if (touchedPassword) {
-      setPasswordError(value ? null : 'Password is required.');
-    }
-  }
-
   return (
     <AuthLayout>
-      <div className="space-y-6">
+      <div className="space-y-5">
         <AuthNavToggle active="login" />
 
         {/* Card Header */}
@@ -160,6 +247,13 @@ export function LoginPage() {
           </p>
         </div>
 
+        {/* Auth Channel Switcher */}
+        <AuthMethodToggle
+          method={authMethod}
+          onChange={handleMethodSwitch}
+          disabled={isSubmitting}
+        />
+
         {/* Submission Error Feedback */}
         {submitError && (
           <div
@@ -167,31 +261,72 @@ export function LoginPage() {
             aria-live="assertive"
             className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50/90 p-3.5 text-sm text-red-900"
           >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0 text-red-600"
+              aria-hidden="true"
+            />
             <p className="text-xs sm:text-[13px] leading-relaxed">{submitError}</p>
           </div>
         )}
 
         {/* Login Form */}
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
-          <FormField
-            id="login-email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            label="Email Address"
-            placeholder="Enter your email address"
-            value={email}
-            onChange={(e) => handleEmailChange(e.target.value)}
-            onBlur={() => {
-              setTouchedEmail(true);
-              setEmailError(validateEmail(email));
-            }}
-            error={emailError}
-            disabled={isSubmitting}
-            required
-            icon={<Mail className="h-4 w-4" />}
-          />
+          {authMethod === 'email' ? (
+            <FormField
+              id="login-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              label="Email Address"
+              placeholder="Enter your email address"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier) {
+                  setEmailError(validateEmail(e.target.value));
+                }
+              }}
+              onBlur={() => {
+                setTouchedIdentifier(true);
+                setEmailError(validateEmail(email));
+              }}
+              error={emailError}
+              disabled={isSubmitting}
+              required
+              icon={<Mail className="h-4 w-4" />}
+            />
+          ) : (
+            <PhoneField
+              id="login-phone"
+              label="Phone Number"
+              countryCode={countryCode}
+              phoneNumber={phoneNumber}
+              onCountryChange={(nextCountry) => {
+                setCountryCode(nextCountry);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier && phoneNumber.trim()) {
+                  const v = validateAndNormalizePhone(phoneNumber, nextCountry);
+                  setPhoneError(v.ok ? null : v.message);
+                }
+              }}
+              onPhoneChange={(nextPhone) => {
+                setPhoneNumber(nextPhone);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier) {
+                  const v = validateAndNormalizePhone(nextPhone, countryCode);
+                  setPhoneError(v.ok ? null : v.message);
+                }
+              }}
+              onBlur={() => {
+                setTouchedIdentifier(true);
+                const v = validateAndNormalizePhone(phoneNumber, countryCode);
+                setPhoneError(v.ok ? null : v.message);
+              }}
+              error={phoneError}
+              disabled={isSubmitting}
+            />
+          )}
 
           <FormField
             id="login-password"
@@ -201,7 +336,13 @@ export function LoginPage() {
             label="Password"
             placeholder="Enter your password"
             value={password}
-            onChange={(e) => handlePasswordChange(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (submitError) setSubmitError(null);
+              if (touchedPassword) {
+                setPasswordError(e.target.value ? null : 'Password is required.');
+              }
+            }}
             onBlur={() => {
               setTouchedPassword(true);
               setPasswordError(password ? null : 'Password is required.');
@@ -257,6 +398,7 @@ export function LoginPage() {
 
             <Link
               to="/forgot-password"
+              state={{ authMethod }}
               className="text-sm font-medium text-emeraldBrand-700 transition-colors hover:text-forest-800 hover:underline underline-offset-4"
             >
               Forgot Password?
@@ -308,6 +450,7 @@ export function LoginPage() {
             New to HarvestLock?{' '}
             <Link
               to="/signup"
+              state={{ authMethod }}
               className="font-semibold text-emeraldBrand-700 transition-colors hover:text-forest-900 hover:underline underline-offset-4"
             >
               Create an Account

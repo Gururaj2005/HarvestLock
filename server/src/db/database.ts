@@ -55,6 +55,8 @@ export function runMigrations(db: AppDatabase): void {
     }
 
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    // Disable foreign keys outside transaction to safely support table rebuilds in SQLite migrations.
+    db.exec('PRAGMA foreign_keys = OFF;');
     db.exec('BEGIN IMMEDIATE;');
     try {
       db.exec(sql);
@@ -62,7 +64,10 @@ export function runMigrations(db: AppDatabase): void {
       db.exec('COMMIT;');
     } catch (error) {
       db.exec('ROLLBACK;');
+      db.exec('PRAGMA foreign_keys = ON;');
       throw error;
     }
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec('PRAGMA foreign_key_check;');
   }
 }

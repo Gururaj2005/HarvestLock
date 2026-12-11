@@ -1,21 +1,47 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import type { CountryCode } from 'libphonenumber-js';
 import { AlertCircle, ArrowLeft, ArrowRight, KeyRound, Loader2, Mail } from 'lucide-react';
 import { AuthLayout } from '../components/AuthLayout';
+import { AuthMethodToggle } from '../components/AuthMethodToggle';
 import { FormField } from '../components/FormField';
+import { PhoneField } from '../components/PhoneField';
 import { useToast } from '../context/ToastContext';
 import { saveOtpFlowState } from '../services/authFlowStorage';
-import { requestPasswordResetOtp, validateEmail } from '../services/authService';
+import {
+  requestPasswordResetOtp,
+  requestPhonePasswordResetOtp,
+  validateEmail,
+} from '../services/authService';
+import { validateAndNormalizePhone } from '../services/phoneValidation';
+import type { AuthChannel } from '../types/auth';
 
 export function ForgotPasswordPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { showToast } = useToast();
 
+  const initialMethod =
+    ((location.state as { authMethod?: AuthChannel } | null)?.authMethod ?? 'email');
+
+  const [authMethod, setAuthMethod] = useState<AuthChannel>(initialMethod);
   const [email, setEmail] = useState('');
+  const [countryCode, setCountryCode] = useState<CountryCode>('IN');
+  const [phoneNumber, setPhoneNumber] = useState('');
+
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [touchedEmail, setTouchedEmail] = useState(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [touchedIdentifier, setTouchedIdentifier] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  function handleMethodSwitch(nextMethod: AuthChannel) {
+    setAuthMethod(nextMethod);
+    setEmailError(null);
+    setPhoneError(null);
+    setSubmitError(null);
+    setTouchedIdentifier(false);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -24,36 +50,84 @@ export function ForgotPasswordPage() {
     }
 
     setSubmitError(null);
-    const nextEmailError = validateEmail(email);
-    setTouchedEmail(true);
-    setEmailError(nextEmailError);
-    if (nextEmailError) {
+    setTouchedIdentifier(true);
+
+    if (authMethod === 'email') {
+      const nextEmailError = validateEmail(email);
+      setEmailError(nextEmailError);
+      if (nextEmailError) {
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
+        const result = await requestPasswordResetOtp(email);
+        if (!result.ok || !result.data) {
+          setSubmitError(result.message);
+          showToast(
+            result.code === 'RATE_LIMITED' || result.code === 'RESEND_COOLDOWN'
+              ? 'warning'
+              : 'error',
+            result.message,
+          );
+          return;
+        }
+
+        const flowState = {
+          purpose: 'password_reset' as const,
+          channel: 'email' as const,
+          identifier: result.data.email,
+          verificationId: result.data.verificationId,
+          cooldownUntilMs: Date.now() + result.data.resendCooldownSeconds * 1000,
+        };
+        saveOtpFlowState(flowState);
+        showToast(
+          'info',
+          'If an account exists for this email address, a verification code will be sent.',
+        );
+        navigate('/verify-otp', { state: flowState });
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    const phoneValidation = validateAndNormalizePhone(phoneNumber, countryCode);
+    if (!phoneValidation.ok) {
+      setPhoneError(phoneValidation.message);
+      showToast('error', phoneValidation.message);
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const result = await requestPasswordResetOtp(email);
+      const result = await requestPhonePasswordResetOtp(
+        phoneValidation.e164,
+        countryCode,
+      );
       if (!result.ok || !result.data) {
         setSubmitError(result.message);
-        if (result.code === 'RATE_LIMITED' || result.code === 'RESEND_COOLDOWN') {
-          showToast('warning', result.message);
-        } else {
-          showToast('error', result.message);
-        }
+        showToast(
+          result.code === 'RATE_LIMITED' || result.code === 'RESEND_COOLDOWN'
+            ? 'warning'
+            : 'error',
+          result.message,
+        );
         return;
       }
 
       const flowState = {
         purpose: 'password_reset' as const,
-        email: result.data.email,
+        channel: 'phone' as const,
+        identifier: result.data.phone,
+        countryCode,
         verificationId: result.data.verificationId,
         cooldownUntilMs: Date.now() + result.data.resendCooldownSeconds * 1000,
       };
       saveOtpFlowState(flowState);
       showToast(
         'info',
-        'If an account exists for this email address, a verification code will be sent.',
+        'If an account exists for this phone number, a verification code will be sent.',
       );
       navigate('/verify-otp', { state: flowState });
     } finally {
@@ -63,10 +137,11 @@ export function ForgotPasswordPage() {
 
   return (
     <AuthLayout>
-      <div className="space-y-6">
+      <div className="space-y-5">
         <div>
           <Link
             to="/login"
+            state={{ authMethod }}
             className="inline-flex items-center gap-1.5 text-sm font-medium text-emeraldBrand-700 transition-colors hover:text-forest-900 hover:underline underline-offset-4"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -83,9 +158,17 @@ export function ForgotPasswordPage() {
             Forgot Your Password?
           </h2>
           <p className="text-sm text-sage-600 leading-relaxed">
-            Enter your registered email address to receive a verification code.
+            {authMethod === 'email'
+              ? 'Enter your registered email address to receive a verification code.'
+              : 'Enter your registered phone number to receive an SMS verification code.'}
           </p>
         </div>
+
+        <AuthMethodToggle
+          method={authMethod}
+          onChange={handleMethodSwitch}
+          disabled={isSubmitting}
+        />
 
         {submitError && (
           <div
@@ -99,30 +182,63 @@ export function ForgotPasswordPage() {
         )}
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
-          <FormField
-            id="reset-email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            label="Email Address"
-            placeholder="Enter your registered email address"
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              if (submitError) setSubmitError(null);
-              if (touchedEmail) {
-                setEmailError(validateEmail(e.target.value));
-              }
-            }}
-            onBlur={() => {
-              setTouchedEmail(true);
-              setEmailError(validateEmail(email));
-            }}
-            error={emailError}
-            disabled={isSubmitting}
-            required
-            icon={<Mail className="h-4 w-4" />}
-          />
+          {authMethod === 'email' ? (
+            <FormField
+              id="reset-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              label="Email Address"
+              placeholder="Enter your registered email address"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier) {
+                  setEmailError(validateEmail(e.target.value));
+                }
+              }}
+              onBlur={() => {
+                setTouchedIdentifier(true);
+                setEmailError(validateEmail(email));
+              }}
+              error={emailError}
+              disabled={isSubmitting}
+              required
+              icon={<Mail className="h-4 w-4" />}
+            />
+          ) : (
+            <PhoneField
+              id="reset-phone"
+              label="Phone Number"
+              countryCode={countryCode}
+              phoneNumber={phoneNumber}
+              onCountryChange={(nextCountry) => {
+                setCountryCode(nextCountry);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier && phoneNumber.trim()) {
+                  const v = validateAndNormalizePhone(phoneNumber, nextCountry);
+                  setPhoneError(v.ok ? null : v.message);
+                }
+              }}
+              onPhoneChange={(nextPhone) => {
+                setPhoneNumber(nextPhone);
+                if (submitError) setSubmitError(null);
+                if (touchedIdentifier) {
+                  const v = validateAndNormalizePhone(nextPhone, countryCode);
+                  setPhoneError(v.ok ? null : v.message);
+                }
+              }}
+              onBlur={() => {
+                setTouchedIdentifier(true);
+                const v = validateAndNormalizePhone(phoneNumber, countryCode);
+                setPhoneError(v.ok ? null : v.message);
+              }}
+              error={phoneError}
+              disabled={isSubmitting}
+              placeholder="Enter your registered phone number"
+            />
+          )}
 
           <button
             type="submit"
@@ -150,6 +266,7 @@ export function ForgotPasswordPage() {
           Remembered your password?{' '}
           <Link
             to="/login"
+            state={{ authMethod }}
             className="font-semibold text-emeraldBrand-700 hover:text-forest-900 hover:underline underline-offset-4"
           >
             Back to Login

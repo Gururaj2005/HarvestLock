@@ -60,7 +60,7 @@ export function DashboardPage() {
           <div className="flex items-center gap-3">
             <div className="hidden sm:block text-right">
               <p className="text-sm font-semibold text-forest-950">
-                {user?.fullName || user?.email}
+                {user?.fullName || user?.email || user?.phoneNumber}
               </p>
               <p className="text-xs text-sage-600">
                 {ROLE_LABELS[user?.role ?? 'farmer'] ?? user?.role}
@@ -91,7 +91,10 @@ export function DashboardPage() {
                 HarvestLock Dashboard
               </h1>
               <p className="text-sm text-sage-600">
-                Signed in as <span className="font-semibold text-forest-900">{user?.email}</span>
+                Signed in as{' '}
+                <span className="font-semibold text-forest-900">
+                  {user?.email || user?.phoneNumber}
+                </span>
                 {user?.organizationName ? ` • ${user.organizationName}` : ''}
               </p>
             </div>

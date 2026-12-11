@@ -1,3 +1,4 @@
+import type { CountryCode } from 'libphonenumber-js';
 import type {
   ApiResult,
   AuthUser,
@@ -5,10 +6,15 @@ import type {
   LoginSuccessData,
   OtpRequestData,
   OtpVerifyData,
+  PhoneLoginCredentials,
+  PhoneOtpRequestData,
+  PhoneOtpVerifyData,
 } from '../types/auth';
+import { validateAndNormalizePhone } from './phoneValidation';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const REMEMBERED_EMAIL_KEY = 'harvestlock:remembered_email';
+const REMEMBERED_PHONE_KEY = 'harvestlock:remembered_phone';
 
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -57,7 +63,7 @@ export function validateEmail(email: string): string | null {
   return null;
 }
 
-export function validateNewPassword(password: string, email?: string): string | null {
+export function validateNewPassword(password: string, identifier?: string): string | null {
   if (!password) {
     return 'Password is required.';
   }
@@ -75,11 +81,14 @@ export function validateNewPassword(password: string, email?: string): string | 
   if (/^(.)\1+$/.test(password)) {
     return 'Password cannot consist of a single repeated character.';
   }
-  if (email) {
-    const normalized = email.trim().toLowerCase();
-    const localPart = normalized.split('@')[0];
-    if (lower === normalized || (localPart && localPart.length >= 6 && lower === localPart)) {
-      return 'Password cannot match your email address.';
+  if (identifier) {
+    const normalized = identifier.trim().toLowerCase();
+    const localPart = normalized.includes('@') ? normalized.split('@')[0] : '';
+    if (
+      lower === normalized ||
+      (localPart && localPart.length >= 6 && lower === localPart)
+    ) {
+      return 'Password cannot match your email address or phone number.';
     }
   }
   return null;
@@ -99,6 +108,26 @@ export function persistRememberedEmail(email: string, remember: boolean): void {
       window.localStorage.setItem(REMEMBERED_EMAIL_KEY, email.trim());
     } else {
       window.localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+}
+
+export function getRememberedPhone(): string {
+  try {
+    return window.localStorage.getItem(REMEMBERED_PHONE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function persistRememberedPhone(phoneE164: string, remember: boolean): void {
+  try {
+    if (remember && phoneE164.trim()) {
+      window.localStorage.setItem(REMEMBERED_PHONE_KEY, phoneE164.trim());
+    } else {
+      window.localStorage.removeItem(REMEMBERED_PHONE_KEY);
     }
   } catch {
     // Ignore storage access errors in restricted browsing contexts.
@@ -148,6 +177,10 @@ async function requestJson<T>(
     };
   }
 }
+
+// =============================================================================
+// Email Authentication API Calls
+// =============================================================================
 
 export async function requestSignupOtp(
   email: string,
@@ -212,23 +245,6 @@ export async function loginWithEmail(
   return result;
 }
 
-export async function fetchCurrentSession(): Promise<LoginSuccessData | null> {
-  const result = await requestJson<LoginSuccessData>('/api/auth/me', {
-    method: 'GET',
-  });
-  if (!result.ok || !result.data) {
-    return null;
-  }
-  return result.data;
-}
-
-export async function logoutSession(csrfToken: string | null): Promise<ApiResult> {
-  return requestJson('/api/auth/logout', {
-    method: 'POST',
-    headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {},
-  });
-}
-
 export async function requestPasswordResetOtp(
   email: string,
 ): Promise<ApiResult<OtpRequestData>> {
@@ -261,6 +277,135 @@ export async function completePasswordReset(input: {
   return requestJson<{ email: string }>('/api/auth/password/reset', {
     method: 'POST',
     body: JSON.stringify(input),
+  });
+}
+
+// =============================================================================
+// Phone Number Authentication API Calls
+// =============================================================================
+
+export async function requestPhoneSignupOtp(
+  phone: string,
+  countryCode: CountryCode = 'IN',
+): Promise<ApiResult<PhoneOtpRequestData>> {
+  const parsed = validateAndNormalizePhone(phone, countryCode);
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_PHONE', message: parsed.message };
+  }
+  return requestJson<PhoneOtpRequestData>('/api/auth/phone/signup/request-otp', {
+    method: 'POST',
+    body: JSON.stringify({ phone: parsed.e164, countryCode }),
+  });
+}
+
+export async function verifyPhoneSignupOtp(input: {
+  verificationId: string;
+  phone: string;
+  countryCode?: CountryCode;
+  otp: string;
+}): Promise<ApiResult<PhoneOtpVerifyData>> {
+  return requestJson<PhoneOtpVerifyData>('/api/auth/phone/signup/verify-otp', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function completePhoneSignup(input: {
+  actionToken: string;
+  password: string;
+  confirmPassword: string;
+  fullName?: string;
+  organizationName?: string;
+}): Promise<ApiResult<{ phone: string }>> {
+  return requestJson<{ phone: string }>('/api/auth/phone/signup/complete', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function loginWithPhone(
+  credentials: PhoneLoginCredentials,
+): Promise<ApiResult<LoginSuccessData>> {
+  const countryCode = (credentials.countryCode as CountryCode | undefined) ?? 'IN';
+  const parsed = validateAndNormalizePhone(credentials.phone, countryCode);
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_PHONE', message: parsed.message };
+  }
+  if (!credentials.password) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: 'Password is required.' };
+  }
+
+  const result = await requestJson<LoginSuccessData>('/api/auth/phone/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      phone: parsed.e164,
+      countryCode,
+      password: credentials.password,
+      rememberMe: credentials.rememberMe,
+    }),
+  });
+
+  if (result.ok) {
+    persistRememberedPhone(parsed.e164, credentials.rememberMe);
+  }
+  return result;
+}
+
+export async function requestPhonePasswordResetOtp(
+  phone: string,
+  countryCode: CountryCode = 'IN',
+): Promise<ApiResult<PhoneOtpRequestData>> {
+  const parsed = validateAndNormalizePhone(phone, countryCode);
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_PHONE', message: parsed.message };
+  }
+  return requestJson<PhoneOtpRequestData>('/api/auth/phone/password/forgot', {
+    method: 'POST',
+    body: JSON.stringify({ phone: parsed.e164, countryCode }),
+  });
+}
+
+export async function verifyPhonePasswordResetOtp(input: {
+  verificationId: string;
+  phone: string;
+  countryCode?: CountryCode;
+  otp: string;
+}): Promise<ApiResult<PhoneOtpVerifyData>> {
+  return requestJson<PhoneOtpVerifyData>('/api/auth/phone/password/verify-otp', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function completePhonePasswordReset(input: {
+  actionToken: string;
+  password: string;
+  confirmPassword: string;
+}): Promise<ApiResult<{ phone: string }>> {
+  return requestJson<{ phone: string }>('/api/auth/phone/password/reset', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+// =============================================================================
+// Shared Session & Protected Endpoint Calls
+// =============================================================================
+
+export async function fetchCurrentSession(): Promise<LoginSuccessData | null> {
+  const result = await requestJson<LoginSuccessData>('/api/auth/me', {
+    method: 'GET',
+  });
+  if (!result.ok || !result.data) {
+    return null;
+  }
+  return result.data;
+}
+
+export async function logoutSession(csrfToken: string | null): Promise<ApiResult> {
+  return requestJson('/api/auth/logout', {
+    method: 'POST',
+    headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {},
   });
 }
 

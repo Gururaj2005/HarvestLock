@@ -17,11 +17,14 @@ export interface ServerConfig {
   supabaseUrl: string;
   supabasePublishableKey: string;
   supabaseSecretKey: string;
+  twilioAccountSid: string;
+  twilioAuthToken: string;
+  twilioVerifyServiceSid: string;
 }
 
 /**
  * Loads `.env` entries into `process.env` only if not already set,
- * preserving existing environment variable names (`SMTP_USER`, `SMTP_PASS`, `supabaseUrl`, `supabase_key`, etc.).
+ * preserving existing environment variable names (`SMTP_USER`, `SMTP_PASS`, `supabaseUrl`, `supabase_key`, `service_role`, etc.).
  */
 export function loadDotEnvIfPresent(envFilePath = path.resolve(process.cwd(), '.env')): void {
   if (!fs.existsSync(envFilePath)) {
@@ -76,6 +79,7 @@ function resolveSupabaseKeys(): { publishableKey: string; secretKey: string } {
   const explicitSecret =
     process.env.SUPABASE_SECRET_KEY?.trim() ||
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.service_role?.trim() ||
     '';
 
   const genericKey =
@@ -89,7 +93,6 @@ function resolveSupabaseKeys(): { publishableKey: string; secretKey: string } {
     return { publishableKey: genericKey, secretKey: explicitSecret };
   }
 
-  // If the user placed an `sb_secret_...` key directly in `supabase_key`, detect it safely.
   if (genericKey.startsWith('sb_secret_')) {
     return { publishableKey: '', secretKey: genericKey };
   }
@@ -137,5 +140,9 @@ export function getServerConfig(overrides?: Partial<ServerConfig>): ServerConfig
     supabaseUrl,
     supabasePublishableKey: overrides?.supabasePublishableKey ?? resolvedKeys.publishableKey,
     supabaseSecretKey: overrides?.supabaseSecretKey ?? resolvedKeys.secretKey,
+    twilioAccountSid: overrides?.twilioAccountSid ?? process.env.TWILIO_ACCOUNT_SID?.trim() ?? '',
+    twilioAuthToken: overrides?.twilioAuthToken ?? process.env.TWILIO_AUTH_TOKEN?.trim() ?? '',
+    twilioVerifyServiceSid:
+      overrides?.twilioVerifyServiceSid ?? process.env.TWILIO_VERIFY_SERVICE_SID?.trim() ?? '',
   };
 }

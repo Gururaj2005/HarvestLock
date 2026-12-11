@@ -1,11 +1,13 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   ActionTokenPurpose,
+  AuthChannel,
   AuthStore,
   OtpPurpose,
   RateLimitCheck,
   StoredActionTokenRecord,
   StoredOtpRecord,
+  StoredPhoneVerificationRecord,
   StoredSessionWithUser,
   StoredUserRecord,
 } from './authStore.ts';
@@ -17,6 +19,38 @@ function assertNoError(
   if (error) {
     throw new Error(`Supabase error (${context}): ${error.message}`);
   }
+}
+
+interface SupabaseUserRow {
+  id: string;
+  email: string | null;
+  normalized_email: string | null;
+  phone_number: string | null;
+  normalized_phone: string | null;
+  full_name: string | null;
+  organization_name: string | null;
+  role: string;
+  password_hash: string;
+  email_verified: boolean;
+  phone_verified: boolean;
+  account_status: string;
+}
+
+function mapSupabaseUser(row: SupabaseUserRow): StoredUserRecord {
+  return {
+    id: row.id,
+    email: row.email,
+    normalizedEmail: row.normalized_email,
+    phoneNumber: row.phone_number,
+    normalizedPhone: row.normalized_phone,
+    fullName: row.full_name,
+    organizationName: row.organization_name,
+    role: row.role,
+    passwordHash: row.password_hash,
+    emailVerified: Boolean(row.email_verified),
+    phoneVerified: Boolean(row.phone_verified),
+    accountStatus: row.account_status,
+  };
 }
 
 export class SupabaseAuthStore implements AuthStore {
@@ -32,9 +66,6 @@ export class SupabaseAuthStore implements AuthStore {
     });
   }
 
-  /**
-   * Verifies that the Supabase schema/migration has been applied and the key has server privileges.
-   */
   async verifySchemaReady(): Promise<{ ok: boolean; reason?: string }> {
     const { error } = await this.client.from('users').select('id').limit(1);
     if (!error) {
@@ -87,43 +118,51 @@ export class SupabaseAuthStore implements AuthStore {
     return (data as { created_at: string } | null)?.created_at ?? null;
   }
 
+  async getLatestPhoneVerificationCreatedAt(
+    normalizedPhone: string,
+    purpose: OtpPurpose,
+  ): Promise<string | null> {
+    const { data, error } = await this.client
+      .from('phone_verifications')
+      .select('created_at')
+      .eq('normalized_phone', normalizedPhone)
+      .eq('purpose', purpose)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    assertNoError(error, 'getLatestPhoneVerificationCreatedAt');
+    return (data as { created_at: string } | null)?.created_at ?? null;
+  }
+
   async findUserByNormalizedEmail(
     normalizedEmail: string,
   ): Promise<StoredUserRecord | null> {
     const { data, error } = await this.client
       .from('users')
       .select(
-        'id, email, normalized_email, full_name, organization_name, role, password_hash, email_verified, account_status',
+        'id, email, normalized_email, phone_number, normalized_phone, full_name, organization_name, role, password_hash, email_verified, phone_verified, account_status',
       )
       .eq('normalized_email', normalizedEmail)
       .maybeSingle();
 
     assertNoError(error, 'findUserByNormalizedEmail');
-    if (!data) return null;
+    return data ? mapSupabaseUser(data as SupabaseUserRow) : null;
+  }
 
-    const row = data as {
-      id: string;
-      email: string;
-      normalized_email: string;
-      full_name: string | null;
-      organization_name: string | null;
-      role: string;
-      password_hash: string;
-      email_verified: boolean;
-      account_status: string;
-    };
+  async findUserByNormalizedPhone(
+    normalizedPhone: string,
+  ): Promise<StoredUserRecord | null> {
+    const { data, error } = await this.client
+      .from('users')
+      .select(
+        'id, email, normalized_email, phone_number, normalized_phone, full_name, organization_name, role, password_hash, email_verified, phone_verified, account_status',
+      )
+      .eq('normalized_phone', normalizedPhone)
+      .maybeSingle();
 
-    return {
-      id: row.id,
-      email: row.email,
-      normalizedEmail: row.normalized_email,
-      fullName: row.full_name,
-      organizationName: row.organization_name,
-      role: row.role,
-      passwordHash: row.password_hash,
-      emailVerified: Boolean(row.email_verified),
-      accountStatus: row.account_status,
-    };
+    assertNoError(error, 'findUserByNormalizedPhone');
+    return data ? mapSupabaseUser(data as SupabaseUserRow) : null;
   }
 
   async issueOtp(input: {
@@ -250,12 +289,142 @@ export class SupabaseAuthStore implements AuthStore {
     return Boolean(data);
   }
 
+  async issuePhoneVerification(input: {
+    id: string;
+    normalizedPhone: string;
+    userId: string | null;
+    provider: string;
+    providerSid: string | null;
+    purpose: OtpPurpose;
+    expiresAt: string;
+    createdAt: string;
+  }): Promise<void> {
+    const { error } = await this.client.rpc('hl_issue_phone_verification', {
+      p_id: input.id,
+      p_normalized_phone: input.normalizedPhone,
+      p_user_id: input.userId,
+      p_provider: input.provider,
+      p_provider_sid: input.providerSid,
+      p_purpose: input.purpose,
+      p_expires_at: input.expiresAt,
+      p_created_at: input.createdAt,
+    });
+    assertNoError(error, 'hl_issue_phone_verification');
+  }
+
+  async deletePhoneVerificationById(id: string): Promise<void> {
+    const { error } = await this.client
+      .from('phone_verifications')
+      .delete()
+      .eq('id', id);
+    assertNoError(error, 'deletePhoneVerificationById');
+  }
+
+  async findPhoneVerificationByIdAndPhone(
+    id: string,
+    normalizedPhone: string,
+    purpose: OtpPurpose,
+  ): Promise<StoredPhoneVerificationRecord | null> {
+    const { data, error } = await this.client
+      .from('phone_verifications')
+      .select(
+        'id, normalized_phone, user_id, provider, provider_sid, purpose, expires_at, attempt_count, consumed_at, created_at',
+      )
+      .eq('id', id)
+      .eq('normalized_phone', normalizedPhone)
+      .eq('purpose', purpose)
+      .maybeSingle();
+
+    assertNoError(error, 'findPhoneVerificationByIdAndPhone');
+    if (!data) return null;
+
+    const row = data as {
+      id: string;
+      normalized_phone: string;
+      user_id: string | null;
+      provider: string;
+      provider_sid: string | null;
+      purpose: OtpPurpose;
+      expires_at: string;
+      attempt_count: number;
+      consumed_at: string | null;
+      created_at: string;
+    };
+
+    return {
+      id: row.id,
+      normalizedPhone: row.normalized_phone,
+      userId: row.user_id,
+      provider: row.provider,
+      providerSid: row.provider_sid,
+      purpose: row.purpose,
+      expiresAt: row.expires_at,
+      attemptCount: row.attempt_count,
+      consumedAt: row.consumed_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  async markPhoneVerificationConsumed(id: string, consumedAt: string): Promise<void> {
+    const { error } = await this.client
+      .from('phone_verifications')
+      .update({ consumed_at: consumedAt })
+      .eq('id', id);
+    assertNoError(error, 'markPhoneVerificationConsumed');
+  }
+
+  async incrementPhoneVerificationAttempt(
+    id: string,
+    nextAttemptCount: number,
+    exhausted: boolean,
+    nowIso: string,
+  ): Promise<void> {
+    const updatePayload = exhausted
+      ? { attempt_count: nextAttemptCount, consumed_at: nowIso }
+      : { attempt_count: nextAttemptCount };
+
+    const { error } = await this.client
+      .from('phone_verifications')
+      .update(updatePayload)
+      .eq('id', id);
+    assertNoError(error, 'incrementPhoneVerificationAttempt');
+  }
+
+  async consumePhoneVerificationAndIssueActionToken(input: {
+    verificationId: string;
+    tokenId: string;
+    tokenHash: string;
+    normalizedPhone: string;
+    userId: string | null;
+    actionPurpose: ActionTokenPurpose;
+    expiresAt: string;
+    nowIso: string;
+  }): Promise<boolean> {
+    const { data, error } = await this.client.rpc(
+      'hl_consume_phone_verification_and_issue_action_token',
+      {
+        p_verification_id: input.verificationId,
+        p_token_id: input.tokenId,
+        p_token_hash: input.tokenHash,
+        p_normalized_phone: input.normalizedPhone,
+        p_user_id: input.userId,
+        p_action_purpose: input.actionPurpose,
+        p_expires_at: input.expiresAt,
+        p_now: input.nowIso,
+      },
+    );
+    assertNoError(error, 'hl_consume_phone_verification_and_issue_action_token');
+    return Boolean(data);
+  }
+
   async findActionTokenByHash(
     tokenHash: string,
   ): Promise<StoredActionTokenRecord | null> {
     const { data, error } = await this.client
       .from('auth_action_tokens')
-      .select('id, normalized_email, user_id, purpose, expires_at, used_at')
+      .select(
+        'id, normalized_email, normalized_phone, channel, user_id, purpose, expires_at, used_at',
+      )
       .eq('token_hash', tokenHash)
       .maybeSingle();
 
@@ -264,7 +433,9 @@ export class SupabaseAuthStore implements AuthStore {
 
     const row = data as {
       id: string;
-      normalized_email: string;
+      normalized_email: string | null;
+      normalized_phone: string | null;
+      channel: AuthChannel;
       user_id: string | null;
       purpose: ActionTokenPurpose;
       expires_at: string;
@@ -274,6 +445,8 @@ export class SupabaseAuthStore implements AuthStore {
     return {
       id: row.id,
       normalizedEmail: row.normalized_email,
+      normalizedPhone: row.normalized_phone,
+      channel: row.channel ?? 'email',
       userId: row.user_id,
       purpose: row.purpose,
       expiresAt: row.expires_at,
@@ -301,6 +474,34 @@ export class SupabaseAuthStore implements AuthStore {
     });
     assertNoError(error, 'hl_complete_signup_with_token');
     if (data === 'EMAIL_EXISTS' || data === 'INVALID_TOKEN') {
+      return data;
+    }
+    return 'OK';
+  }
+
+  async completePhoneSignupWithToken(input: {
+    tokenId: string;
+    userId: string;
+    normalizedPhone: string;
+    fullName: string | null;
+    organizationName: string | null;
+    passwordHash: string;
+    nowIso: string;
+  }): Promise<'OK' | 'INVALID_TOKEN' | 'PHONE_EXISTS'> {
+    const { data, error } = await this.client.rpc(
+      'hl_complete_phone_signup_with_token',
+      {
+        p_token_id: input.tokenId,
+        p_user_id: input.userId,
+        p_normalized_phone: input.normalizedPhone,
+        p_full_name: input.fullName,
+        p_organization_name: input.organizationName,
+        p_password_hash: input.passwordHash,
+        p_now: input.nowIso,
+      },
+    );
+    assertNoError(error, 'hl_complete_phone_signup_with_token');
+    if (data === 'PHONE_EXISTS' || data === 'INVALID_TOKEN') {
       return data;
     }
     return 'OK';
@@ -337,7 +538,8 @@ export class SupabaseAuthStore implements AuthStore {
       .select(
         `id, csrf_secret, expires_at, revoked_at,
          users!inner (
-           id, email, normalized_email, full_name, organization_name, role, email_verified, account_status
+           id, email, normalized_email, phone_number, normalized_phone,
+           full_name, organization_name, role, email_verified, phone_verified, account_status
          )`,
       )
       .eq('token_hash', tokenHash)
@@ -351,16 +553,7 @@ export class SupabaseAuthStore implements AuthStore {
       csrf_secret: string;
       expires_at: string;
       revoked_at: string | null;
-      users: {
-        id: string;
-        email: string;
-        normalized_email: string;
-        full_name: string | null;
-        organization_name: string | null;
-        role: string;
-        email_verified: boolean;
-        account_status: string;
-      };
+      users: Omit<SupabaseUserRow, 'password_hash'>;
     };
 
     return {
@@ -372,10 +565,13 @@ export class SupabaseAuthStore implements AuthStore {
         id: row.users.id,
         email: row.users.email,
         normalizedEmail: row.users.normalized_email,
+        phoneNumber: row.users.phone_number,
+        normalizedPhone: row.users.normalized_phone,
         fullName: row.users.full_name,
         organizationName: row.users.organization_name,
         role: row.users.role,
         emailVerified: Boolean(row.users.email_verified),
+        phoneVerified: Boolean(row.users.phone_verified),
         accountStatus: row.users.account_status,
       },
     };
@@ -432,6 +628,27 @@ export class SupabaseAuthStore implements AuthStore {
       },
     );
     assertNoError(error, 'hl_complete_password_reset_with_token');
+    return data === 'INVALID_TOKEN' ? 'INVALID_TOKEN' : 'OK';
+  }
+
+  async completePhonePasswordResetWithToken(input: {
+    tokenId: string;
+    userId: string;
+    normalizedPhone: string;
+    passwordHash: string;
+    nowIso: string;
+  }): Promise<'OK' | 'INVALID_TOKEN'> {
+    const { data, error } = await this.client.rpc(
+      'hl_complete_phone_password_reset_with_token',
+      {
+        p_token_id: input.tokenId,
+        p_user_id: input.userId,
+        p_normalized_phone: input.normalizedPhone,
+        p_password_hash: input.passwordHash,
+        p_now: input.nowIso,
+      },
+    );
+    assertNoError(error, 'hl_complete_phone_password_reset_with_token');
     return data === 'INVALID_TOKEN' ? 'INVALID_TOKEN' : 'OK';
   }
 }

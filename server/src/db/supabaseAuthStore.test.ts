@@ -8,11 +8,15 @@ describe('Supabase Config & SupabaseAuthStore', () => {
     const prevUrl = process.env.supabaseUrl;
     const prevKey = process.env.supabase_key;
     const prevSecret = process.env.SUPABASE_SECRET_KEY;
+    const prevServiceRole = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevLowerServiceRole = process.env.service_role;
 
     try {
       process.env.supabaseUrl = 'https://demo.supabase.co';
       process.env.supabase_key = 'sb_publishable_demo_key';
-      delete process.env.SUPABASE_SECRET_KEY;
+      process.env.SUPABASE_SECRET_KEY = '';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = '';
+      process.env.service_role = '';
 
       const pubOnly = getServerConfig();
       expect(pubOnly.supabaseUrl).toBe('https://demo.supabase.co');
@@ -31,6 +35,12 @@ describe('Supabase Config & SupabaseAuthStore', () => {
 
       if (prevSecret === undefined) delete process.env.SUPABASE_SECRET_KEY;
       else process.env.SUPABASE_SECRET_KEY = prevSecret;
+
+      if (prevServiceRole === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRole;
+
+      if (prevLowerServiceRole === undefined) delete process.env.service_role;
+      else process.env.service_role = prevLowerServiceRole;
     }
   });
 

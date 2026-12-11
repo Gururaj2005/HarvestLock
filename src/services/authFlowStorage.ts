@@ -1,15 +1,21 @@
+import type { CountryCode } from 'libphonenumber-js';
+import type { AuthChannel } from '../types/auth';
+
 export type OtpFlowPurpose = 'signup' | 'password_reset';
 
 export interface OtpFlowState {
   purpose: OtpFlowPurpose;
-  email: string;
+  channel: AuthChannel;
+  identifier: string;
+  countryCode?: CountryCode;
   verificationId: string;
   cooldownUntilMs: number;
 }
 
 export interface ActionTokenFlowState {
   purpose: 'signup_password_setup' | 'password_reset';
-  email: string;
+  channel: AuthChannel;
+  identifier: string;
   actionToken: string;
 }
 
@@ -33,7 +39,8 @@ export function loadOtpFlowState(): OtpFlowState | null {
     const parsed = JSON.parse(raw) as Partial<OtpFlowState>;
     if (
       (parsed.purpose === 'signup' || parsed.purpose === 'password_reset') &&
-      typeof parsed.email === 'string' &&
+      (parsed.channel === 'email' || parsed.channel === 'phone') &&
+      typeof parsed.identifier === 'string' &&
       typeof parsed.verificationId === 'string' &&
       typeof parsed.cooldownUntilMs === 'number'
     ) {

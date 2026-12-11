@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
+import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -24,7 +25,6 @@ const COMMON_WEAK_PASSWORDS = new Set([
   '111111111111',
 ]);
 
-// Precomputed dummy Argon2id hash to equalize timing when a user does not exist.
 let dummyHashPromise: Promise<string> | null = null;
 
 function getDummyHash(): Promise<string> {
@@ -48,7 +48,34 @@ export function isValidEmail(email: string): boolean {
   return trimmed.length > 0 && trimmed.length <= 254 && EMAIL_PATTERN.test(trimmed);
 }
 
-export function validatePasswordPolicy(password: string, email?: string): string | null {
+/**
+ * Validates and normalizes an international phone number to strict E.164 format.
+ * Defaults to India ('IN') when a national format is passed without a `+` prefix.
+ */
+export function normalizeAndValidatePhone(
+  rawPhone: string,
+  defaultCountry: CountryCode = 'IN',
+): { ok: true; e164: string } | { ok: false; message: string } {
+  const trimmed = (rawPhone ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, message: 'Phone number is required.' };
+  }
+
+  const parsed = parsePhoneNumberFromString(trimmed, defaultCountry);
+  if (!parsed || !parsed.isValid()) {
+    return {
+      ok: false,
+      message: 'Please enter a valid international phone number.',
+    };
+  }
+
+  return { ok: true, e164: parsed.number };
+}
+
+export function validatePasswordPolicy(
+  password: string,
+  identifier?: string,
+): string | null {
   if (typeof password !== 'string' || password.length === 0) {
     return 'Password is required.';
   }
@@ -68,11 +95,14 @@ export function validatePasswordPolicy(password: string, email?: string): string
     return 'Password cannot consist of a single repeated character.';
   }
 
-  if (email) {
-    const normalized = normalizeEmail(email);
-    const localPart = normalized.split('@')[0];
-    if (lower === normalized || (localPart && localPart.length >= 6 && lower === localPart)) {
-      return 'Password cannot match your email address.';
+  if (identifier) {
+    const normalized = identifier.trim().toLowerCase();
+    const localPart = normalized.includes('@') ? normalized.split('@')[0] : '';
+    if (
+      lower === normalized ||
+      (localPart && localPart.length >= 6 && lower === localPart)
+    ) {
+      return 'Password cannot match your email address or phone number.';
     }
   }
 

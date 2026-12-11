@@ -10,7 +10,7 @@ import {
   setInMemoryActionFlow,
   type ActionTokenFlowState,
 } from '../services/authFlowStorage';
-import { completeSignup } from '../services/authService';
+import { completePhoneSignup, completeSignup } from '../services/authService';
 
 export function CreatePasswordPage() {
   const location = useLocation();
@@ -43,6 +43,36 @@ export function CreatePasswordPage() {
     setSubmitError(null);
     setIsSubmitting(true);
     try {
+      if (activeFlow.channel === 'phone') {
+        const result = await completePhoneSignup({
+          actionToken: activeFlow.actionToken,
+          password: values.password,
+          confirmPassword: values.confirmPassword,
+          fullName: fullName.trim() || undefined,
+          organizationName: organizationName.trim() || undefined,
+        });
+
+        if (!result.ok || !result.data) {
+          setSubmitError(result.message);
+          showToast('error', result.message);
+          return;
+        }
+
+        setInMemoryActionFlow(null);
+        showToast(
+          'success',
+          'Your HarvestLock account has been created successfully! Please log in.',
+        );
+        navigate('/login', {
+          replace: true,
+          state: {
+            authMethod: 'phone',
+            prefilledPhone: result.data.phone,
+          },
+        });
+        return;
+      }
+
       const result = await completeSignup({
         actionToken: activeFlow.actionToken,
         password: values.password,
@@ -64,7 +94,10 @@ export function CreatePasswordPage() {
       );
       navigate('/login', {
         replace: true,
-        state: { prefilledEmail: result.data.email },
+        state: {
+          authMethod: 'email',
+          prefilledEmail: result.data.email,
+        },
       });
     } finally {
       setIsSubmitting(false);
@@ -77,7 +110,7 @@ export function CreatePasswordPage() {
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emeraldBrand-50 px-3 py-1 text-xs font-semibold text-emeraldBrand-700 border border-emeraldBrand-200/70">
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Verified: {activeFlow.email}
+            Verified: {activeFlow.identifier}
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-forest-950">
             Create Your Password
@@ -88,7 +121,7 @@ export function CreatePasswordPage() {
         </div>
 
         <PasswordSetupForm
-          email={activeFlow.email}
+          email={activeFlow.identifier}
           submitLabel="Create Account"
           submittingLabel="Creating Account..."
           isSubmitting={isSubmitting}
